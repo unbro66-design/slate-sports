@@ -769,7 +769,7 @@ def fetch_ufc():
 def build_html(payload):
     data_json = json.dumps(payload, ensure_ascii=False).replace("</script>", "<\/script>")
     updated = html.escape(payload["updatedAtKst"])
-    total_games = str(payload["counts"]["total"])
+    total_games = str(sum(1 for x in payload.get("matches", []) if x.get("status") != "FINAL"))
     odds_games = str(payload["counts"]["withOdds"])
     live_games = payload["counts"]["live"]
     live_on = "on" if live_games else ""
@@ -1885,6 +1885,7 @@ function ufcCardPreview(m) {
 function renderGames() {
   const q = searchTerm.trim().toLowerCase();
   const list = (DATA.matches || []).filter(m => {
+    if (m.status === 'FINAL') return false;
     if (activeSport !== 'all' && m.kind !== activeSport) return false;
     if (activeLeague !== 'all' && m.league !== activeLeague) return false;
     if (q) {

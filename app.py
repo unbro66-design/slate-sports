@@ -619,3 +619,57 @@ def ack_inquiries():
     finally:
         conn.close()
     return jsonify(ok=True)
+
+
+
+def auto_settle_from_matches(matches):
+    """Automatically settle PENDING bets for matches that finished (status == FINAL) with numeric scores."""
+    by_id = {}
+    for m in (matches or []):
+        if m.get("status") != "FINAL":
+            continue
+        hs = m.get("home", {}).get("score")
+        as_ = m.get("away", {}).get("score")
+        try:
+            h_val = float(hs)
+            a_val = float(as_)
+        except (TypeError, ValueError):
+            continue
+        if h_val > a_val:
+            by_id[str(m.get("id"))] = "home"
+        elif a_val > h_val:
+            by_id[str(m.get("id"))] = "away"
+        else:
+            by_id[str(m.get("id"))] = "draw"
+
+    if not by_id:
+        return 0
+
+    settled = 0
+    ts = now_str()
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        pending = conn.execute("SELECT * FROM bets WHERE status = 'PENDING'").fetchall()
+        for bet in pending:
+            actual = by_id.get(str(bet["match_id"]))
+            if not actual:
+                continue
+            outcome = "WON" if bet["pick_side"] == actual else "LOST"
+            conn.execute("UPDATE bets SET status = ?, settled_at = ? WHERE id = ?", (outcome, ts, bet["id"]))
+            if outcome == "WON":
+                credit = bet["potential_payout"]
+                urow = conn.execute("SELECT points FROM users WHERE id = ?", (bet["user_id"],)).fetchone()
+                new_bal = (urow["points"] if urow else 0) + credit
+                conn.execute("UPDATE users SET points = ? WHERE id = ?", (new_bal, bet["user_id"]))
+                conn.execute(
+                    "INSERT INTO point_logs (user_id, delta, balance_after, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (bet["user_id"], credit, new_bal, f"경기 결과 자동 정산 적중 #{bet['id']} ({bet['pick_label']})", ts),
+                )
+            settled += 1
+        conn.commit()
+    except Exception:
+        conn.rollback()
+    finally:
+        conn.close()
+    return settled
